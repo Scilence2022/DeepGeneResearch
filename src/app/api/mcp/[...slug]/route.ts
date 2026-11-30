@@ -1,4 +1,4 @@
-import { admitResearchRequest } from '@/app/api/mcp/admission';
+import { admitResearchRequest, classifyMcpRequest } from '@/app/api/mcp/admission';
 import { NextRequest, NextResponse } from "next/server";
 import { SSEServerTransport } from "@/libs/mcp-server/sse";
 import { initMcpServer } from "../server";
@@ -64,7 +64,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const principal = authenticateResearch(req);
   if (principal instanceof NextResponse) return principal;
-  const limited = admitResearchRequest(principal.workspaceId);
+  const limited = admitResearchRequest(principal.workspaceId, await classifyMcpRequest(req));
   if (limited) return limited;
 
   // Extract the session ID from the query parameter sent by the client

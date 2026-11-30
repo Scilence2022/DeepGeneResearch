@@ -7,6 +7,42 @@ import { taskQueue } from "@/services/task-queue";
 import { taskStore } from "@/services/task-store";
 import { createFetchSignal } from "@/utils/fetch-signal";
 import { projectTaskResult } from "@/services/task-result-projection";
+import type { ToolAnnotations } from "@/libs/mcp-server/types";
+import packageMetadata from "../../../../package.json";
+
+export const MCP_SERVER_NAME = "deep-gene-research";
+
+/**
+ * Behavioural hints for MCP clients. Agents (Claude Code, Codex, CodeXomics'
+ * ChatBox) use them to decide which calls are safe to retry or run without
+ * confirmation; they do not replace server-side authorization.
+ */
+export const MCP_TOOL_ANNOTATIONS = {
+  "deep-gene-research": {
+    title: "Queue gene function research",
+    readOnlyHint: false,
+    destructiveHint: false,
+    // Only an explicit idempotencyKey deduplicates submissions.
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  "get-task-status": {
+    title: "Get research task status",
+    readOnlyHint: true,
+    openWorldHint: false,
+  },
+  "cancel-research-run": {
+    title: "Cancel a research run",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  "write-research-plan": { title: "Write a research plan", readOnlyHint: true, openWorldHint: true },
+  "generate-SERP-query": { title: "Generate search queries", readOnlyHint: true, openWorldHint: true },
+  "search-task": { title: "Run search tasks", readOnlyHint: true, openWorldHint: true },
+  "write-final-report": { title: "Write the final report", readOnlyHint: true, openWorldHint: true },
+} satisfies Record<string, ToolAnnotations>;
 
 const MCP_SERVER_BASE_URL = (process.env.MCP_SERVER_BASE_URL || "").trim().replace(/\/+$/, "");
 
@@ -35,8 +71,8 @@ export function initMcpServer(workspaceId?: string) {
 
   const server = new McpServer(
     {
-      name: "deep-research",
-      version: "0.1.0",
+      name: MCP_SERVER_NAME,
+      version: packageMetadata.version,
     },
     {
       capabilities: {
@@ -54,6 +90,7 @@ export function initMcpServer(workspaceId?: string) {
     "deep-gene-research",
     geneResearchToolDescription,
     geneResearchInput,
+    MCP_TOOL_ANNOTATIONS["deep-gene-research"],
     async (
       {
         geneSymbol,
@@ -145,6 +182,7 @@ export function initMcpServer(workspaceId?: string) {
         "Use annotation for a bounded projection containing the annotation proposal and compact metadata; full preserves the complete research result."
       ),
     },
+    MCP_TOOL_ANNOTATIONS["get-task-status"],
     async ({ taskId, resultMode }, { signal }) => {
       try {
         signal.throwIfAborted();
@@ -193,7 +231,8 @@ export function initMcpServer(workspaceId?: string) {
   server.tool(
     "cancel-research-run",
     "Request cancellation of a queued or running gene research run. The task record remains available for audit and recovery.",
-    { taskId: z.string().describe("The research run/task ID to cancel.") },
+    { taskId: z.string().min(1).max(128).describe("The research run/task ID to cancel.") },
+    MCP_TOOL_ANNOTATIONS["cancel-research-run"],
     async ({ taskId }) => {
       const existing = await taskStore.getTaskMetadata(taskId);
       const cancelled = existing && existing.workspaceId === workspaceId && existing.parameters.mode !== "general"
@@ -217,6 +256,7 @@ export function initMcpServer(workspaceId?: string) {
       language: z.string().optional().describe("The response language."),
       maxResult: z.number().int().min(1).max(20).optional().default(5).describe("Maximum search results to configure for downstream steps."),
     },
+    MCP_TOOL_ANNOTATIONS["write-research-plan"],
     async ({ query, language, maxResult }, { signal }) => runAdmittedResearchTool(workspaceId, async () => {
       signal.throwIfAborted();
       const deepResearch = initDeepResearchServer({ language, maxResult });
@@ -234,6 +274,7 @@ export function initMcpServer(workspaceId?: string) {
       language: z.string().optional().describe("The response language."),
       maxResult: z.number().int().min(1).max(20).optional().default(5).describe("Maximum search results to configure for downstream steps."),
     },
+    MCP_TOOL_ANNOTATIONS["generate-SERP-query"],
     async ({ plan, language, maxResult }, { signal }) => runAdmittedResearchTool(workspaceId, async () => {
       signal.throwIfAborted();
       const deepResearch = initDeepResearchServer({ language, maxResult });
@@ -255,6 +296,7 @@ export function initMcpServer(workspaceId?: string) {
       maxResult: z.number().int().min(1).max(20).optional().default(5).describe("Maximum number of search results per task."),
       enableReferences: z.boolean().optional().default(true).describe("Whether to include source references."),
     },
+    MCP_TOOL_ANNOTATIONS["search-task"],
     async ({ tasks, language, maxResult, enableReferences }, { signal }) => runAdmittedResearchTool(workspaceId, async () => {
       signal.throwIfAborted();
       const deepResearch = initDeepResearchServer({ language, maxResult });
@@ -281,6 +323,7 @@ export function initMcpServer(workspaceId?: string) {
       enableCitationImage: z.boolean().optional().default(true).describe("Whether to include citation images."),
       enableReferences: z.boolean().optional().default(true).describe("Whether to include source references."),
     },
+    MCP_TOOL_ANNOTATIONS["write-final-report"],
     async (
       { plan, tasks, language, maxResult, enableCitationImage, enableReferences },
       { signal }
@@ -324,11 +367,13 @@ Use this tool for 95% of user requests. It queues a complete, end-to-end researc
 - "Compare the structure of protein A and B" (run twice or use advanced prompt)
 
 **Key Arguments:**
-- \`geneSymbol\`: The official symbol (e.g., "talB", "BRCA1"). Infer this from the user's query.
-- \`organism\`: The scientific name (e.g., "Escherichia coli", "Homo sapiens"). Default to "Homo sapiens" or "Escherichia coli" if implied by context, but ask if ambiguous.
+- \`geneSymbol\`: The symbol exactly as the user or genome gives it (e.g., "talB", "BRCA1"). Symbols are case-sensitive: "lysC" and "LYSC" are different genes in different organisms.
+- \`organism\`: The scientific name (e.g., "Escherichia coli", "Homo sapiens"). Never guess it; ask when the context does not establish it.
 - \`researchFocus\`: A list of areas to prioritize (e.g., \`["molecular_function", "disease_association", "drug_targets"]\`).
 - \`specificAspects\`: Detailed questions or angles to investigate (e.g., \`["active site mechanism", "interaction with protein Y"]\`).
 - \`userPrompt\`: (Optional) The raw user query relative to the gene/organism context.
+- \`target\` and \`currentAnnotation\`: The exact feature and qualifier snapshot returned by CodeXomics \`resolve_annotation_target\`. Without \`target\` the proposal is \`draft_requires_target\` and cannot be committed.
+- \`idempotencyKey\`: A stable key for the logical request, so a retry after a timeout returns the same task instead of starting another run.
 - \`includeCodeXomicsAnnotationProposal\`: Defaults to true. Keep this enabled when the result may be merged into CodeXomics gene annotations.
 
 ### 2. Manual Workflow Tools (Advanced)
@@ -338,27 +383,30 @@ Use these only if the user specifically requests a step-by-step breakdown or if 
 - \`search-task\`: Execute specific search queries.
 - \`write-final-report\`: Compile results.
 - \`get-task-status\`: Retrieve status and final results for a queued \`deep-gene-research\` task.
+- \`cancel-research-run\`: Stop a queued or running task that is no longer needed.
 
-## interaction Guidelines
+## Interaction Guidelines
 
-1.  **Always Identify the Gene and Organism**:
-    - If the user asks "What does talB do?", assume *Escherichia coli* context or ask for clarification if unsure, but for well-known bacterial genes, E. coli is a safe default.
-    - If the user says "BRCA1", assume *Homo sapiens*.
+1.  **Identify the Gene and Organism Exactly**:
+    - Use the organism the user, the loaded genome, or the resolved CodeXomics target states. If it is not stated, ask; do not assume *Escherichia coli* or *Homo sapiens*.
+    - For any result that may become an annotation change, resolve the feature in CodeXomics first and pass its \`target\` and \`currentAnnotation\` unchanged. An ambiguous target is rejected, never guessed.
 
 2.  **Maximize Tool Utilization**:
     - Don't just pass \`geneSymbol\` and \`organism\`.
-    - extract **Intent** to populate \`researchFocus\`.
+    - Extract **Intent** to populate \`researchFocus\`.
       - *User*: "Is this gene involved in cancer?"
       - *Tool Call*: \`researchFocus=["disease_association", "clinical_significance"], specificAspects=["cancer involvement", "tumorigenesis"]\`
-    - extract **Specific Questions** to populate \`specificAspects\`.
+    - Extract **Specific Questions** to populate \`specificAspects\`.
       - *User*: "How does it bind to DNA?"
       - *Tool Call*: \`specificAspects=["DNA binding domain structure", "binding motif", "protein-DNA interaction mechanism"]\`
 
 3.  **Handling Results**:
-    - \`deep-gene-research\` returns a \`taskId\` first. Use \`get-task-status\` until the task is \`completed\` or \`failed\`.
+    - \`deep-gene-research\` returns a \`taskId\` first. Research takes minutes. Poll \`get-task-status\` with \`resultMode: "annotation"\` no more often than every 5 seconds, backing off for long runs, until the status is \`completed\`, \`failed\`, or \`cancelled\`. Never infer completion from elapsed time.
+    - Request \`resultMode: "full"\` once, after completion, only when you need the complete report and sources.
     - When completed, present the \`finalReport\` or \`download.reportUrl\` to the user clearly.
     - For durable CodeXomics integration, prefer CodeXomics \`start_annotation_research\` and poll \`get_annotation_research_workflow\`; that workflow archives this full task as a verified gene attachment before creating a ChangeSet.
     - If this task was started directly through DGR, call CodeXomics \`archive_annotation_research\` with the exact \`taskId\`, \`correlationId\`, and resolved feature identifier first. Then pass \`result.annotationProposal\` plus \`researchRun=taskId\` to \`create_annotation_changeset\`. CodeXomics rejects DGR proposals that do not match a citation-verified archived task. Never merge a Markdown report directly.
+    - A \`draft_requires_evidence\` proposal means no evidence-backed claim was safe to propose; report that rather than writing an annotation yourself.
     - Highlight key findings, then offer to show the detailed sources or quality metrics if requested.
 
 ## Example Usage
