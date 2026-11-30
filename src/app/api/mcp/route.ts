@@ -1,4 +1,4 @@
-import { admitResearchRequest } from '@/app/api/mcp/admission';
+import { admitResearchRequest, classifyMcpRequest } from '@/app/api/mcp/admission';
 import { NextResponse, type NextRequest } from "next/server";
 import { StreamableHTTPServerTransport } from "@/libs/mcp-server/streamableHttp";
 import { initMcpServer } from "./server";
@@ -11,7 +11,7 @@ export const maxDuration = 600; // 10 分钟超时
 export async function POST(req: NextRequest) {
   const principal = authenticateResearch(req);
   if (principal instanceof NextResponse) return principal;
-  const limited = admitResearchRequest(principal.workspaceId);
+  const limited = admitResearchRequest(principal.workspaceId, await classifyMcpRequest(req));
   if (limited) return limited;
 
   const server = initMcpServer(principal.workspaceId);

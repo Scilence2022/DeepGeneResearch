@@ -28,15 +28,17 @@ Use this tool for 95% of user requests. It queues a complete, end-to-end researc
 - "Compare the structure of protein A and B" (run twice or use advanced prompt)
 
 **Key Arguments:**
-- `geneSymbol`: The official symbol (e.g., "talB", "BRCA1"). Infer this from the user's query.
-- `organism`: The scientific name (e.g., "Escherichia coli", "Homo sapiens"). Default to "Homo sapiens" or "Escherichia coli" if implied by context, but ask if ambiguous.
+- `geneSymbol`: The symbol exactly as the user or genome gives it (e.g., "talB", "BRCA1"). Symbols are case-sensitive: "lysC" and "LYSC" are different genes in different organisms.
+- `organism`: The scientific name (e.g., "Escherichia coli", "Homo sapiens"). Never guess it; ask when the context does not establish it.
 - `researchFocus`: A list of areas to prioritize (e.g., `["molecular_function", "disease_association", "drug_targets"]`).
 - `specificAspects`: Detailed questions or angles to investigate (e.g., `["active site mechanism", "interaction with protein Y"]`).
 - `userPrompt`: (Optional) The raw user query relative to the gene/organism context.
 - `returnReportAsUrl`: (Optional, default: `false`) When `true`, returns the Research Report as a downloadable URL instead of inline content. Useful for large reports or integration with external systems.
 - `returnDetailsAsUrl`: (Optional, default: `false`) When `true`, returns the Research Details (workflow, sources, metadata) as a downloadable URL instead of inline content.
+- `target` and `currentAnnotation`: The exact feature and qualifier snapshot returned by CodeXomics `resolve_annotation_target`. Without `target` the proposal is `draft_requires_target` and cannot be committed.
+- `idempotencyKey`: A stable key for the logical request, so a retry after a timeout returns the same task instead of starting another run.
 
-**Return behavior:** This tool returns a `taskId` first. Use `get-task-status` with that `taskId` until the task is `completed` or `failed`.
+**Return behavior:** This tool returns a `taskId` first. Poll `get-task-status` with that `taskId` and `resultMode: "annotation"` no more often than every 5 seconds, backing off for long runs, until the task is `completed`, `failed`, or `cancelled`.
 
 ### 2. Manual Workflow Tools (Advanced)
 Use these only if the user specifically requests a step-by-step breakdown or if you need to debug a research path.
@@ -45,25 +47,30 @@ Use these only if the user specifically requests a step-by-step breakdown or if 
 - `search-task`: Execute specific search queries.
 - `write-final-report`: Compile results.
 - `get-task-status`: Retrieve status and final results for a queued `deep-gene-research` task.
+- `cancel-research-run`: Stop a queued or running task that is no longer needed.
 
-## interaction Guidelines
+Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so clients can tell status reads from calls that start or cancel work.
 
-1.  **Always Identify the Gene and Organism**:
-    - If the user asks "What does talB do?", assume *Escherichia coli* context or ask for clarification if unsure, but for well-known bacterial genes, E. coli is a safe default.
-    - If the user says "BRCA1", assume *Homo sapiens*.
+## Interaction Guidelines
+
+1.  **Identify the Gene and Organism Exactly**:
+    - Use the organism the user, the loaded genome, or the resolved CodeXomics target states. If it is not stated, ask; do not assume *Escherichia coli* or *Homo sapiens*.
+    - For any result that may become an annotation change, resolve the feature in CodeXomics first and pass its `target` and `currentAnnotation` unchanged. An ambiguous target is rejected, never guessed.
 
 2.  **Maximize Tool Utilization**:
     - Don't just pass `geneSymbol` and `organism`.
-    - extract **Intent** to populate `researchFocus`.
+    - Extract **Intent** to populate `researchFocus`.
       - *User*: "Is this gene involved in cancer?"
       - *Tool Call*: `researchFocus=["disease_association", "clinical_significance"], specificAspects=["cancer involvement", "tumorigenesis"]`
-    - extract **Specific Questions** to populate `specificAspects`.
+    - Extract **Specific Questions** to populate `specificAspects`.
       - *User*: "How does it bind to DNA?"
       - *Tool Call*: `specificAspects=["DNA binding domain structure", "binding motif", "protein-DNA interaction mechanism"]`
 
 3.  **Handling Results**:
-    - The tool returns a comprehensive JSON object with a marked-down report.
-    - Present the `finalReport` to the user clearly.
+    - Request `resultMode: "full"` once, after completion, only when you need the complete report and sources.
+    - Present the `finalReport` or `download.reportUrl` to the user clearly.
+    - For CodeXomics annotation, prefer CodeXomics `start_annotation_research`; never merge a Markdown report directly.
+    - A `draft_requires_evidence` proposal means no evidence-backed claim was safe to propose; report that rather than writing an annotation yourself.
     - Highlight key findings, then offer to show the detailed sources or quality metrics if requested.
 
 ## Example Usage
